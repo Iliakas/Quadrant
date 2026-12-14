@@ -147,3 +147,8 @@ label,.lab{font-size:13px;font-weight:600;color:var(--muted);text-transform:none
 .cd .tags i{display:none;font-style:normal}
 @media(max-width:600px){.cd .tags{gap:1px;top:2px;left:2px}.cd .tags b{display:none}.cd .tags i{display:inline}.cd .tags span{min-width:16px;text-align:center;font-size:11px;padding:0 3px}.cd.voted .wd{margin-top:10px}}
 .cd.can{touch-action:manipulation;-webkit-touch-callout:none;user-select:none}
+
+/* timer */
+.tmr{font:700 clamp(24px,3vw,34px)/1 var(--cond);letter-spacing:.04em;padding:6px 12px;border-radius:8px;background:var(--panel2);border:1px solid var(--line);min-width:3.4em;text-align:center;font-variant-numeric:tabular-nums}
+.tmr.low{background:var(--danger);border-color:var(--danger);color:#fff}
+.tmr.paused{color:var(--muted);font-size:clamp(18px,2vw,24px)}

@@ -36,8 +36,11 @@ async function firebaseBackend(cfg) {
   await A.signInAnonymously(auth);
   const db = D.getDatabase(app);
   const r = p => D.ref(db, p);
+  // Firebase tells each device how far its clock is from the server's, so every screen shows the same countdown.
+  let offset = 0;
+  D.onValue(r('.info/serverTimeOffset'), s => { offset = s.val() || 0; });
   return {
-    uid: auth.currentUser.uid, mode: 'live',
+    uid: auth.currentUser.uid, mode: 'live', now: () => Date.now() + offset,
     on: (p, cb) => D.onValue(r(p), s => cb(s.val()), () => cb(null)),
     added: (p, cb) => D.onChildAdded(r(p), s => cb(s.key, s.val())),
     set: (p, v) => D.set(r(p), v),
@@ -66,7 +69,7 @@ function localBackend() {
   addEventListener('storage', e => { if (e.key === K) fire(); });
   let seq = 0;
   return {
-    uid, mode: 'local',
+    uid, mode: 'local', now: () => Date.now(),
     on(p, cb) { let last; const s = d => { const v = getAt(d, p), j = JSON.stringify(v); if (j !== last) { last = j; cb(v); } }; subs.add(s); setTimeout(() => s(load())); return () => subs.delete(s); },
     added(p, cb) { const seen = new Set(); const s = d => { const v = getAt(d, p) || {}; for (const k of Object.keys(v).sort()) if (!seen.has(k)) { seen.add(k); cb(k, v[k]); } }; subs.add(s); setTimeout(() => s(load())); return () => subs.delete(s); },
     async set(p, v) { write(d => setAt(d, p, v)); },
@@ -161,15 +164,30 @@ const dims = () => SIZES[G.size || 'large'][G.n];
 const mixOf = () => (G.theme === 'general' ? 1 : G.mix ?? 0.5);
 const themeNeed = () => Math.round(dims()[0] * mixOf());
 
+// Timer: G.timer seconds per phase (0 = off). The spymaster gets that long for the clue, then the team
+// gets it again for guessing. G.deadline is in server time; G.paused holds the ms left while paused.
+const TIMERS = [[0, 'Off'], [60, '1 min'], [90, '1:30'], [120, '2 min'], [180, '3 min']];
+const restartTimer = () => { G.paused = null; G.deadline = G.timer ? B.now() + G.timer * 1000 : null; };
+
 function nextTurn() {
   G.clue = null; G.left = 0; G.votes = {};
   let t = G.turn;
   do { t = (t + 1) % G.n; } while (G.out.includes(t) && t !== G.turn);
   G.turn = t;
+  restartTimer();
 }
 
+// The host's screen ends the phase when time runs out.
+setInterval(() => {
+  if (!isHost || !G || G.phase !== 'play' || !G.deadline || B.now() < G.deadline) return;
+  snap();
+  log(G.turn, G.clue ? `Time's up! ${tname(G.turn)}'s turn is over.` : `Time's up! ${tname(G.turn)}'s spymaster gave no clue.`);
+  nextTurn();
+  saveG();
+}, 500);
+
 function win(t, why) {
-  G.phase = 'over'; G.win = t; G.key = K; G.clue = null;
+  G.phase = 'over'; G.win = t; G.key = K; G.clue = null; G.deadline = null; G.paused = null;
   log(t, `${tname(t)} win! ${why}`);
 }
 
@@ -194,6 +212,7 @@ async function act(a, host) {
       const n = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '∞'].includes(String(a.n)) ? String(a.n) : '1';
       snap();
       G.clue = { w, n }; G.left = n === '∞' || n === '0' ? 99 : +n + 1;
+      restartTimer(); // fresh time for guessing
       log(G.turn, `${whoName(a.uid)} gave the clue ${w.toUpperCase()} · ${n}`);
       return saveG();
     }
@@ -281,6 +300,7 @@ async function startGame() {
     totals: [...Array(n).keys()].map(t => o.filter(x => x === t).length),
     clue: null, left: 0, out: [], win: null, key: null, votes: {}, round: (G.round || 0) + 1, log: [],
   };
+  restartTimer();
   log(start, `Round ${G.round} started. ${tname(start)} go first with ${base + 1} words.`);
   hist = []; ui.showKey = false; ui.tap = false;
   await B.set(P('key'), JSON.stringify(K));
@@ -288,7 +308,7 @@ async function startGame() {
 }
 
 async function backToLobby() {
-  G = { phase: 'lobby', n: G.n, names: G.names, theme: G.theme, size: G.size, mix: G.mix, round: G.round || 0, log: [] };
+  G = { phase: 'lobby', n: G.n, names: G.names, theme: G.theme, size: G.size, mix: G.mix, timer: G.timer || 0, round: G.round || 0, log: [] };
   K = null; hist = [];
   await B.remove(P('key'));
   await saveG();
@@ -427,6 +447,8 @@ function hostSettings() {
       <span class="muted">${nPlayers} player${nPlayers === 1 ? '' : 's'} joined</span></div>
     <div class="row"><span class="lab">Board size</span><div class="seg">${['normal', 'large'].map(s => `<button data-size="${s}" aria-pressed="${size === s}">${s === 'normal' ? 'Normal' : 'Large'} · ${SIZES[s][G.n][0]}</button>`).join('')}</div>
       <span class="muted">${N} words: ${base + 1} for the first team, ${base} for the others, ${N - (base * G.n + 1) - 1} bystanders, 1 trap</span></div>
+    <div class="row"><span class="lab">Timer</span><div class="seg">${TIMERS.map(([s, l]) => `<button data-timer="${s}" aria-pressed="${(G.timer || 0) === s}">${l}</button>`).join('')}</div>
+      <span class="muted">${G.timer ? `${TIMERS.find(x => x[0] === G.timer)[1]} for the spymaster's clue, then the same again for guessing` : 'No time limit'}</span></div>
     <div class="row"><span class="lab">Theme words</span><div class="seg">${MIXES.map(([v, l]) => `<button data-mix="${v}" aria-pressed="${mix === v}" ${G.theme === 'general' ? 'disabled' : ''}>${l}</button>`).join('')}</div>
       <span class="muted">${G.theme === 'general' ? 'All general words' : mix === 1 ? `Only theme words: closer together, harder to clue` : `${need} theme words + ${N - need} general words, so one clue doesn't fit every card`}</span></div>
     <div><span class="lab">Team names</span><div class="tnames">${[...Array(G.n).keys()].map(t => `<input id="tn${t}" style="--k:${TC(t)}" maxlength="16" value="${esc(tname(t))}" aria-label="Team ${t + 1} name">`).join('')}</div></div>
@@ -441,6 +463,16 @@ function hostSettings() {
 }
 
 // Phones get at most 6 columns (more rows instead); each player's own screen, so positions needn't match the projector.
+// Countdown text; a light ticker updates just that element so typing elsewhere isn't disturbed.
+const msLeft = () => (G?.paused ? G.paused : G?.deadline ? Math.max(0, G.deadline - B.now()) : 0);
+const timerText = () => { const s = Math.ceil(msLeft() / 1000); return `${G.paused ? 'Paused ' : ''}${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+setInterval(() => {
+  const el = $('tmr'); if (!el || !G) return;
+  el.textContent = timerText();
+  el.classList.toggle('low', !G.paused && msLeft() <= 10000);
+  el.classList.toggle('paused', !!G.paused);
+}, 250);
+
 // Shrink long words so they fit on one line instead of breaking mid-word (longest word of a phrase counts).
 const longClass = w => { const m = Math.max(...w.split(/[\s-]+/).map(x => x.length)); return m >= 12 ? 'xlong' : m >= 9 ? 'long' : ''; };
 const mcols = (N, cols) => (cols <= 6 ? cols : N % 6 === 0 ? 6 : 5);
@@ -487,13 +519,14 @@ function gameView() {
   const host = isHost ? `<div class="box ctl"><h3>Host controls</h3>
     <button data-a="showkey" aria-pressed="${ui.showKey}">${ui.showKey ? 'Hide' : 'Show'} the key on this screen</button>
     <button data-a="tap" aria-pressed="${ui.tap}">${ui.tap ? 'Tapping cards: on' : 'Let me tap cards here'}</button>
+    ${G.timer && G.phase === 'play' ? `<div class="row"><button data-a="pause">${G.paused ? 'Resume timer' : 'Pause timer'}</button><button data-a="addtime">+30 seconds</button></div>` : ''}
     <div class="row"><button data-a="undo" ${hist.length ? '' : 'disabled'}>Undo</button><button data-a="lobby">Back to lobby</button></div>
     <button data-a="copy">Copy room link</button></div>` : '';
 
   return `<section class="game">
     <div>
       <div class="score">${chips}</div>
-      <div class="clue" style="--k:${k}">${clue}</div>
+      <div class="clue" style="--k:${k}">${G.phase === 'play' && (G.deadline || G.paused) ? `<span id="tmr" class="tmr">${timerText()}</span>` : ''}${clue}</div>
       <div class="board" style="--cols:${G.cols};--rows:${G.cards.length / G.cols};--mcols:${mcols(G.cards.length, G.cols)}">${cards}</div>
     </div>
     <aside class="side">${host}
@@ -519,6 +552,7 @@ document.addEventListener('click', async e => {
   if (b.dataset.kick) return B.remove(P('roster/' + b.dataset.kick));
   if (b.dataset.n) return setTeamCount(+b.dataset.n);
   if (isHost && G?.phase === 'lobby' && b.dataset.size) { G.size = b.dataset.size; return saveG(); }
+  if (isHost && G?.phase === 'lobby' && b.dataset.timer) { G.timer = +b.dataset.timer; return saveG(); }
   if (isHost && G?.phase === 'lobby' && b.dataset.mix) { G.mix = +b.dataset.mix; return saveG(); }
   if (b.dataset.i !== undefined && b.classList.contains('can')) {
     const i = +b.dataset.i; ui.pend = i; render();
@@ -538,7 +572,12 @@ document.addEventListener('click', async e => {
   if (a === 'rndtheme') { const pick = THEMES.filter(t => t.id !== 'general' && t.id !== G.theme); G.theme = pick[rand(pick.length)].id; return saveG(); }
   if (a === 'resetused') { store.set('quad.used', '[]'); return render(); }
   if (a === 'lobby') return backToLobby();
-  if (a === 'undo' && hist.length) { G = JSON.parse(hist.pop()); return saveG(); }
+  if (a === 'undo' && hist.length) { const paused = G.paused; G = JSON.parse(hist.pop()); if (G.phase === 'play') { restartTimer(); if (paused) { G.paused = G.deadline - B.now(); G.deadline = null; } } return saveG(); }
+  if (a === 'pause' && G.phase === 'play' && G.timer) {
+    if (G.paused) { G.deadline = B.now() + G.paused; G.paused = null; } else if (G.deadline) { G.paused = Math.max(1000, G.deadline - B.now()); G.deadline = null; }
+    return saveG();
+  }
+  if (a === 'addtime' && G.phase === 'play' && G.timer) { if (G.paused) G.paused += 30000; else if (G.deadline) G.deadline += 30000; return saveG(); }
   if (a === 'showkey') { ui.showKey = !ui.showKey; return render(); }
   if (a === 'tap') { ui.tap = !ui.tap; return render(); }
 });
