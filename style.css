@@ -120,3 +120,15 @@ label,.lab{font-size:13px;font-weight:600;color:var(--muted);text-transform:none
 .ctl{display:grid;gap:8px}
 .ctl button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 .ctl .row button{flex:1}
+
+/* theme picker */
+.themes-page h2{font-size:clamp(32px,4vw,44px)}
+.themes{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;margin:20px 0}
+.theme{display:grid;gap:6px;align-content:start;text-align:left;min-height:120px;padding:16px 18px;border-radius:12px;background:var(--panel);border:1px solid var(--line);font-weight:400}
+.theme:hover:not(:disabled){border-color:var(--ink);background:var(--panel2)}
+.theme .tname{font:700 26px/1.05 var(--cond);letter-spacing:.02em}
+.theme .tex{color:var(--ink);font-size:15px;text-transform:lowercase}
+.theme .tcount{color:var(--muted);font-size:13px}
+.theme.rnd{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.theme.rnd .tex,.theme.rnd .tcount{color:var(--bg);opacity:.75}
+.theme.rnd:hover:not(:disabled){background:#fff}

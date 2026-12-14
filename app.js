@@ -1,12 +1,10 @@
 import { firebaseConfig } from './firebase-config.js';
+import { THEMES, themeById } from './themes.js';
 
 /* ---------- constants ---------- */
 const TEAMS = [['Red', 'var(--t0)'], ['Blue', 'var(--t1)'], ['Green', 'var(--t2)'], ['Purple', 'var(--t3)']];
 const SIZE = { 2: [25, 5, 8], 3: [30, 6, 6], 4: [36, 6, 6] }; // [cards, columns, words per team (first team +1)]
-const SAMPLE = 'anchor, apple, bank, bat, bear, bell, bottle, bridge, button, camera, candle, castle, chair, cheese, circle, clock, cloud, coat, cookie, crown, desert, diamond, doctor, dragon, drum, egg, engine, feather, field, fire, flag, forest, garden, ghost, glass, glove, hammer, heart, honey, horse, ice, island, jacket, jungle, kettle, key, kite, knife, ladder, lamp, lemon, letter, lion, magnet, map, mask, match, mirror, moon, mountain, mouse, needle, nest, note, nurse, ocean, orange, palace, paper, park, pen, pencil, piano, pirate, planet, pocket, queen, rainbow, ring, river, robot, rocket, rose, saddle, salt, scale, school, shadow, shark, ship, silver, snow, spider, star, storm, sugar, table, ticket, tiger, tooth, torch, tower, train, tree, trunk, umbrella, valley, violin, volcano, wall, watch, whale, wheel, window, wing, winter, wizard, wolf, zebra';
 
-// Marketing theme, medium to hard English. 174 words: 4 full 4-team games (36 each) without repeats.
-const MARKETING = 'brand, logo, slogan, tagline, jingle, mascot, label, packaging, barcode, shelf, display, showroom, outlet, mall, chain, franchise, retail, wholesale, supplier, warehouse, delivery, shipping, refund, receipt, warranty, guarantee, checkout, cart, coupon, discount, bargain, deal, offer, bundle, voucher, clearance, auction, sale, profit, revenue, budget, loss, quota, invoice, investor, stock, share, startup, merger, partnership, competitor, rival, monopoly, demand, supply, niche, segment, target, audience, consumer, customer, client, survey, questionnaire, feedback, review, rating, testimonial, trend, viral, buzz, hype, influencer, sponsor, endorsement, ambassador, celebrity, billboard, banner, flyer, poster, brochure, catalogue, commercial, advert, headline, caption, copywriter, pitch, presentation, agency, campaign, launch, strategy, goal, growth, prototype, innovation, research, benchmark, positioning, persuasion, emotion, image, reputation, identity, message, story, tone, mission, vision, values, ethics, trust, scandal, crisis, apology, comeback, legacy, heritage, luxury, premium, quality, value, loyalty, reward, membership, subscription, trial, sample, freebie, newsletter, spam, cookie, click, traffic, keyword, hashtag, follower, post, content, blog, podcast, stream, channel, platform, feed, algorithm, data, analytics, funnel, lead, conversion, engagement, reach, awareness, network, booth, stand, fair, event, contract, negotiation, demographic, lifestyle, habit, impulse, preference, exclusive, edition, collection, vintage, sustainable, recycle';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -90,8 +88,9 @@ const tname = t => G.names?.[t] ?? TEAMS[t]?.[0] ?? '';
 
 /* ---------- routing ---------- */
 function route() {
-  const id = location.hash.replace(/^#/, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (id === R) return render();
+  ui.page = location.hash === '#new' ? 'themes' : null;
+  const id = ui.page ? '' : location.hash.replace(/^#/, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (id === (R || '')) return render();
   for (const u of unsubs) try { u(); } catch { }
   unsubs = []; if (keyUnsub) { keyUnsub(); keyUnsub = null; }
   R = id || null; meta = null; G = null; roster = {}; K = null; isHost = false; err = ''; hist = []; ui.showKey = false; ui.tap = false; ui.pend = -1;
@@ -219,17 +218,21 @@ async function act(a, host) {
   }
 }
 
-async function createRoom() {
+// The host's word list for a theme: their own edits if any, otherwise the theme's words.
+const wordsFor = id => store.get('quad.words.' + id) ?? themeById(id).words.join('\n');
+
+async function createRoom(theme) {
+  if (theme === 'random') { const pick = THEMES.filter(t => t.id !== 'general'); theme = pick[rand(pick.length)].id; }
   const id = newRoomId();
   R = null;
   await B.set(`rooms/${id}/meta`, { host: me, created: Date.now() });
-  const g = { phase: 'lobby', n: 4, names: TEAMS.map(t => t[0]), log: [] };
+  const g = { phase: 'lobby', n: 4, names: TEAMS.map(t => t[0]), theme: themeById(theme).id, log: [] };
   await B.set(`rooms/${id}/game`, JSON.stringify(g));
   location.hash = id;
 }
 
 async function startGame() {
-  const list = parseWords($('words')?.value ?? store.get('quad.words') ?? MARKETING);
+  const list = parseWords($('words')?.value ?? wordsFor(G.theme));
   const n = G.n, [N, cols, base] = SIZE[n];
   if (list.length < N) { $('serr').textContent = `The word list needs at least ${N} words. It has ${list.length}.`; return; }
   const start = rand(n), o = [];
@@ -256,7 +259,7 @@ async function startGame() {
 }
 
 async function backToLobby() {
-  G = { phase: 'lobby', n: G.n, names: G.names, round: G.round || 0, log: [] };
+  G = { phase: 'lobby', n: G.n, names: G.names, theme: G.theme, round: G.round || 0, log: [] };
   K = null; hist = [];
   await B.remove(P('key'));
   await saveG();
@@ -299,13 +302,14 @@ function header() {
   let badge = '';
   if (isHost) badge = `<span class="tag"><span class="dot"></span>Host screen</span>`;
   else if (p) badge = `<span class="tag" style="--k:${TC(p.team)}"><span class="dot"></span>${esc(p.name)} · ${p.team < 0 ? 'Watching' : `${esc(tname(p.team))} ${p.role === 'spy' ? 'spymaster' : 'operative'}`}</span>`;
-  w.innerHTML = `<span class="tag">Room ${esc(R)}</span>${badge}`;
+  const th = G?.theme ? `<span class="tag">${esc(themeById(G.theme).name)}</span>` : '';
+  w.innerHTML = `<span class="tag">Room ${esc(R)}</span>${th}${badge}`;
 }
 
 function render() {
   if (!ready) return;
   header();
-  if (!R) return paint(homeView());
+  if (!R) return paint(ui.page === 'themes' ? themesView() : homeView());
   if (err) return paint(`<section class="msg"><h2>${esc(err)}</h2><p><a href="#">Back to the start page</a></p></section>`);
   if (!meta || !G) return paint(`<section class="msg"><p class="muted">Connecting to room ${esc(R)}…</p></section>`);
   if (G.phase === 'lobby' || (!isHost && !mine())) return paint(lobbyView());
@@ -320,11 +324,27 @@ function homeView() {
       <h1>QUADRANT</h1>
       <p>A word-clue game for two to four teams. Put the board on the big screen, share the room link, and everyone picks a team and a role on their phone.</p>
       <div class="acts">
-        <button class="pri" data-a="create">Create a room</button>
+        <button class="pri" data-a="themes">Create a room</button>
         <form id="joinf"><input id="jcode" placeholder="Room code" maxlength="5" aria-label="Room code" autocomplete="off"><button>Join</button></form>
       </div>
     </div>
     <div class="mini" aria-hidden="true">${demo.map((w, i) => `<div${tint[i] != null ? ` style="--k:${colOf(tint[i])}"` : ''}>${w}</div>`).join('')}</div>
+  </section>`;
+}
+
+function themesView() {
+  const card = t => {
+    const ex = shuffle(t.words.slice()).slice(0, 4).join(' · ');
+    return `<button class="theme" data-theme="${t.id}"><span class="tname">${esc(t.name)}</span><span class="tex">${esc(ex)}</span><span class="tcount">${t.words.length} words · about ${Math.floor(t.words.length / 36)} game${t.words.length >= 72 ? 's' : ''} without repeats</span></button>`;
+  };
+  return `<section class="wrap themes-page">
+    <h2>Choose a theme</h2>
+    <p class="muted">The theme sets the words on the board. You can switch theme or edit the words later in the lobby.</p>
+    <div class="themes">
+      <button class="theme rnd" data-theme="random"><span class="tname">Random theme</span><span class="tex">One of the ${THEMES.length - 1} themes, picked for you</span><span class="tcount">Revealed when the room opens</span></button>
+      ${THEMES.map(card).join('')}
+    </div>
+    <p><a href="#">Back</a></p>
   </section>`;
 }
 
@@ -333,7 +353,7 @@ function shareBox() {
   let qr = '';
   if (isHost && window.qrcode) { try { const q = window.qrcode(0, 'M'); q.addData(url); q.make(); qr = `<div class="qr">${q.createSvgTag({ cellSize: 4, margin: 2, scalable: true })}</div>`; } catch { } }
   return `<div class="share">
-    <div><div class="lab">Room code</div><div class="code">${esc(R)}</div><div class="link">${esc(url)}</div>
+    <div><div class="lab">Room code · Theme: ${esc(themeById(G.theme).name)}</div><div class="code">${esc(R)}</div><div class="link">${esc(url)}</div>
     <div class="row" style="margin-top:10px"><button data-a="copy">Copy link</button></div></div>${qr}</div>`;
 }
 
@@ -369,7 +389,7 @@ function wordInfo(list, need) {
 }
 
 function hostSettings() {
-  const words = store.get('quad.words') || MARKETING.split(', ').join('\n');
+  const words = wordsFor(G.theme), edited = store.get('quad.words.' + G.theme) != null;
   const list = parseWords(words), count = list.length, need = SIZE[G.n][0];
   const nPlayers = players().length;
   return `<div class="settings">
@@ -377,9 +397,11 @@ function hostSettings() {
     <div class="row"><span class="lab">Teams</span><div class="seg">${[2, 3, 4].map(n => `<button data-n="${n}" aria-pressed="${G.n === n}">${n}</button>`).join('')}</div>
       <span class="muted">${need} words on the board · ${nPlayers} player${nPlayers === 1 ? '' : 's'} joined</span></div>
     <div><span class="lab">Team names</span><div class="tnames">${[...Array(G.n).keys()].map(t => `<input id="tn${t}" style="--k:${TC(t)}" maxlength="16" value="${esc(tname(t))}" aria-label="Team ${t + 1} name">`).join('')}</div></div>
-    <div><label for="words">Word list: one per line or separated by commas. Paste your theme words here.</label>
-      <textarea id="words" spellcheck="false">${esc(words)}</textarea>
-      <div class="row" style="justify-content:space-between"><span class="muted" id="wcount">${wordInfo(list, need)}</span><span class="row"><button data-a="preset" data-list="m" class="ghost">Marketing list</button><button data-a="preset" data-list="g" class="ghost">General list</button><button data-a="resetused" class="ghost">Reset used words</button></span></div></div>
+    <div class="row"><label for="theme">Theme</label><select id="theme">${THEMES.map(t => `<option value="${t.id}" ${t.id === themeById(G.theme).id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
+      <button data-a="rndtheme" class="ghost">Random theme</button></div>
+    <div><label for="words">Words for this theme: one per line or separated by commas. You can add, remove or paste your own.</label>
+      <textarea id="words" data-keep="no" spellcheck="false">${esc(words)}</textarea>
+      <div class="row" style="justify-content:space-between"><span class="muted" id="wcount">${wordInfo(list, need)}</span><span class="row">${edited ? '<button data-a="restore" class="ghost">Restore the original words</button>' : ''}<button data-a="resetused" class="ghost">Reset used words</button></span></div></div>
     <p class="err" id="serr"></p>
     <div class="row" style="justify-content:flex-end"><button data-a="shuffle">Shuffle players into teams</button><button class="pri" data-a="start">Start game</button></div>
   </div>`;
@@ -441,7 +463,8 @@ function gameView() {
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return;
   const a = b.dataset.a;
-  if (a === 'create') { b.disabled = true; try { await createRoom(); } catch (x) { err = 'Could not create a room. ' + (x?.message || ''); R = 'X'; render(); } return; }
+  if (a === 'themes') { location.hash = 'new'; return; }
+  if (b.dataset.theme) { document.querySelectorAll('.theme').forEach(x => { x.disabled = true; }); try { await createRoom(b.dataset.theme); } catch (x) { err = 'Could not create a room. ' + (x?.message || ''); R = 'X'; render(); } return; }
   if (a === 'copy') { const url = location.origin + location.pathname + '#' + R; try { await navigator.clipboard.writeText(url); b.textContent = 'Copied'; } catch { b.textContent = url; } setTimeout(render, 1500); return; }
   if (b.dataset.team !== undefined) {
     const name = ($('pname')?.value || '').trim();
@@ -460,7 +483,8 @@ document.addEventListener('click', async e => {
   if (!isHost) return;
   if (a === 'start') return startGame();
   if (a === 'shuffle') return shuffleTeams();
-  if (a === 'preset') { $('words').value = (b.dataset.list === 'm' ? MARKETING : SAMPLE).split(', ').join('\n'); store.set('quad.words', $('words').value); return render(); }
+  if (a === 'restore') { try { localStorage.removeItem('quad.words.' + G.theme); } catch { } return render(); }
+  if (a === 'rndtheme') { const pick = THEMES.filter(t => t.id !== 'general' && t.id !== G.theme); G.theme = pick[rand(pick.length)].id; return saveG(); }
   if (a === 'resetused') { store.set('quad.used', '[]'); return render(); }
   if (a === 'lobby') return backToLobby();
   if (a === 'undo' && hist.length) { G = JSON.parse(hist.pop()); return saveG(); }
@@ -469,9 +493,10 @@ document.addEventListener('click', async e => {
 });
 
 document.addEventListener('input', e => {
-  if (e.target.id === 'words') { store.set('quad.words', e.target.value); const w = $('wcount'); if (w) w.textContent = wordInfo(parseWords(e.target.value), SIZE[G.n][0]); }
+  if (e.target.id === 'words') { store.set('quad.words.' + G.theme, e.target.value); const w = $('wcount'); if (w) w.textContent = wordInfo(parseWords(e.target.value), SIZE[G.n][0]); }
 });
 document.addEventListener('change', e => {
+  if (e.target.id === 'theme' && isHost && G.phase === 'lobby') { G.theme = themeById(e.target.value).id; saveG(); return; }
   const m = /^tn(\d)$/.exec(e.target.id);
   if (m && isHost && G.phase === 'lobby') { G.names[+m[1]] = e.target.value.trim().slice(0, 16) || TEAMS[+m[1]][0]; saveG(); }
 });
