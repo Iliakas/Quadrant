@@ -5,6 +5,9 @@ const TEAMS = [['Red', 'var(--t0)'], ['Blue', 'var(--t1)'], ['Green', 'var(--t2)
 const SIZE = { 2: [25, 5, 8], 3: [30, 6, 6], 4: [36, 6, 6] }; // [cards, columns, words per team (first team +1)]
 const SAMPLE = 'anchor, apple, bank, bat, bear, bell, bottle, bridge, button, camera, candle, castle, chair, cheese, circle, clock, cloud, coat, cookie, crown, desert, diamond, doctor, dragon, drum, egg, engine, feather, field, fire, flag, forest, garden, ghost, glass, glove, hammer, heart, honey, horse, ice, island, jacket, jungle, kettle, key, kite, knife, ladder, lamp, lemon, letter, lion, magnet, map, mask, match, mirror, moon, mountain, mouse, needle, nest, note, nurse, ocean, orange, palace, paper, park, pen, pencil, piano, pirate, planet, pocket, queen, rainbow, ring, river, robot, rocket, rose, saddle, salt, scale, school, shadow, shark, ship, silver, snow, spider, star, storm, sugar, table, ticket, tiger, tooth, torch, tower, train, tree, trunk, umbrella, valley, violin, volcano, wall, watch, whale, wheel, window, wing, winter, wizard, wolf, zebra';
 
+// Marketing theme, medium to hard English. 174 words: 4 full 4-team games (36 each) without repeats.
+const MARKETING = 'brand, logo, slogan, tagline, jingle, mascot, label, packaging, barcode, shelf, display, showroom, outlet, mall, chain, franchise, retail, wholesale, supplier, warehouse, delivery, shipping, refund, receipt, warranty, guarantee, checkout, cart, coupon, discount, bargain, deal, offer, bundle, voucher, clearance, auction, sale, profit, revenue, budget, loss, quota, invoice, investor, stock, share, startup, merger, partnership, competitor, rival, monopoly, demand, supply, niche, segment, target, audience, consumer, customer, client, survey, questionnaire, feedback, review, rating, testimonial, trend, viral, buzz, hype, influencer, sponsor, endorsement, ambassador, celebrity, billboard, banner, flyer, poster, brochure, catalogue, commercial, advert, headline, caption, copywriter, pitch, presentation, agency, campaign, launch, strategy, goal, growth, prototype, innovation, research, benchmark, positioning, persuasion, emotion, image, reputation, identity, message, story, tone, mission, vision, values, ethics, trust, scandal, crisis, apology, comeback, legacy, heritage, luxury, premium, quality, value, loyalty, reward, membership, subscription, trial, sample, freebie, newsletter, spam, cookie, click, traffic, keyword, hashtag, follower, post, content, blog, podcast, stream, channel, platform, feed, algorithm, data, analytics, funnel, lead, conversion, engagement, reach, awareness, network, booth, stand, fair, event, contract, negotiation, demographic, lifestyle, habit, impulse, preference, exclusive, edition, collection, vintage, sustainable, recycle';
+
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const store = {
@@ -226,7 +229,7 @@ async function createRoom() {
 }
 
 async function startGame() {
-  const list = parseWords($('words')?.value ?? store.get('quad.words') ?? SAMPLE);
+  const list = parseWords($('words')?.value ?? store.get('quad.words') ?? MARKETING);
   const n = G.n, [N, cols, base] = SIZE[n];
   if (list.length < N) { $('serr').textContent = `The word list needs at least ${N} words. It has ${list.length}.`; return; }
   const start = rand(n), o = [];
@@ -234,7 +237,13 @@ async function startGame() {
   o.push('x'); while (o.length < N) o.push('n');
   shuffle(o);
   K = o;
-  const words = shuffle(list.slice()).slice(0, N);
+  // Prefer words not used in earlier rounds on this computer; start over once too few are left.
+  let used = new Set(); try { used = new Set(JSON.parse(store.get('quad.used') || '[]')); } catch { }
+  let pool = list.filter(w => !used.has(w.toLowerCase()));
+  if (pool.length < N) { used = new Set(); pool = list.slice(); }
+  const words = shuffle(pool).slice(0, N);
+  words.forEach(w => used.add(w.toLowerCase()));
+  store.set('quad.used', JSON.stringify([...used]));
   G = {
     ...G, phase: 'play', cols, start, turn: start, cards: words.map(w => ({ w, r: 0 })),
     totals: [...Array(n).keys()].map(t => o.filter(x => x === t).length),
@@ -352,9 +361,16 @@ function lobbyView() {
   return `<section class="wrap">${shareBox()}${nameBox}<div class="teams">${cols}${watchCol}</div>${settings}</section>`;
 }
 
+function wordInfo(list, need) {
+  let used = new Set(); try { used = new Set(JSON.parse(store.get('quad.used') || '[]')); } catch { }
+  const fresh = list.filter(w => !used.has(w.toLowerCase())).length, games = Math.floor(fresh / need);
+  if (list.length < need) return `${list.length} words · needs at least ${need}`;
+  return `${list.length} words · ${fresh} not used yet · enough for ${games} more game${games === 1 ? '' : 's'} without repeats`;
+}
+
 function hostSettings() {
-  const words = store.get('quad.words') || SAMPLE.split(', ').join('\n');
-  const count = parseWords(words).length, need = SIZE[G.n][0];
+  const words = store.get('quad.words') || MARKETING.split(', ').join('\n');
+  const list = parseWords(words), count = list.length, need = SIZE[G.n][0];
   const nPlayers = players().length;
   return `<div class="settings">
     <h3>Game settings</h3>
@@ -363,7 +379,7 @@ function hostSettings() {
     <div><span class="lab">Team names</span><div class="tnames">${[...Array(G.n).keys()].map(t => `<input id="tn${t}" style="--k:${TC(t)}" maxlength="16" value="${esc(tname(t))}" aria-label="Team ${t + 1} name">`).join('')}</div></div>
     <div><label for="words">Word list: one per line or separated by commas. Paste your theme words here.</label>
       <textarea id="words" spellcheck="false">${esc(words)}</textarea>
-      <div class="row" style="justify-content:space-between"><span class="muted" id="wcount">${count} words · needs ${need}</span><button data-a="sample" class="ghost">Use the sample list</button></div></div>
+      <div class="row" style="justify-content:space-between"><span class="muted" id="wcount">${wordInfo(list, need)}</span><span class="row"><button data-a="preset" data-list="m" class="ghost">Marketing list</button><button data-a="preset" data-list="g" class="ghost">General list</button><button data-a="resetused" class="ghost">Reset used words</button></span></div></div>
     <p class="err" id="serr"></p>
     <div class="row" style="justify-content:flex-end"><button data-a="shuffle">Shuffle players into teams</button><button class="pri" data-a="start">Start game</button></div>
   </div>`;
@@ -444,7 +460,8 @@ document.addEventListener('click', async e => {
   if (!isHost) return;
   if (a === 'start') return startGame();
   if (a === 'shuffle') return shuffleTeams();
-  if (a === 'sample') { $('words').value = SAMPLE.split(', ').join('\n'); store.set('quad.words', $('words').value); return render(); }
+  if (a === 'preset') { $('words').value = (b.dataset.list === 'm' ? MARKETING : SAMPLE).split(', ').join('\n'); store.set('quad.words', $('words').value); return render(); }
+  if (a === 'resetused') { store.set('quad.used', '[]'); return render(); }
   if (a === 'lobby') return backToLobby();
   if (a === 'undo' && hist.length) { G = JSON.parse(hist.pop()); return saveG(); }
   if (a === 'showkey') { ui.showKey = !ui.showKey; return render(); }
@@ -452,7 +469,7 @@ document.addEventListener('click', async e => {
 });
 
 document.addEventListener('input', e => {
-  if (e.target.id === 'words') { store.set('quad.words', e.target.value); const w = $('wcount'); if (w) w.textContent = `${parseWords(e.target.value).length} words · needs ${SIZE[G.n][0]}`; }
+  if (e.target.id === 'words') { store.set('quad.words', e.target.value); const w = $('wcount'); if (w) w.textContent = wordInfo(parseWords(e.target.value), SIZE[G.n][0]); }
 });
 document.addEventListener('change', e => {
   const m = /^tn(\d)$/.exec(e.target.id);
