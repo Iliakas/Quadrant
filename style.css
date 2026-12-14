@@ -93,7 +93,7 @@ label,.lab{font-size:13px;font-weight:600;color:var(--muted);text-transform:none
 .clue .sp{flex:1}
 .clue #cw{width:11em;text-transform:uppercase;font-weight:700;letter-spacing:.06em}
 .board{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:clamp(4px,.7vw,10px)}
-.cd{position:relative;aspect-ratio:1.55;border:0;border-radius:6px;background:var(--card);color:var(--cink);padding:4px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;text-align:center;box-shadow:0 3px 0 #00000059;font:700 clamp(12px,1.75vw,28px)/1.05 var(--cond);letter-spacing:.04em;text-transform:uppercase;overflow-wrap:anywhere;cursor:default;transition:transform .1s,background .2s}
+.cd{position:relative;aspect-ratio:1.55;border:0;border-radius:6px;background:var(--card);color:var(--cink);padding:4px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;text-align:center;box-shadow:0 3px 0 #00000059;font:700 clamp(12px,1.75vw,28px)/1.05 var(--cond);letter-spacing:.04em;text-transform:uppercase;overflow-wrap:normal;word-break:keep-all;cursor:default;transition:transform .1s,background .2s}
 .cd.can{cursor:pointer}
 .cd.can:hover{transform:translateY(-2px);box-shadow:0 5px 0 #00000059}
 .cd.hint{background:color-mix(in srgb,var(--k) 34%,var(--card));box-shadow:inset 0 0 0 3px var(--k),0 3px 0 #00000059}
@@ -132,3 +132,17 @@ label,.lab{font-size:13px;font-weight:600;color:var(--muted);text-transform:none
 .theme.rnd{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .theme.rnd .tex,.theme.rnd .tcount{color:var(--bg);opacity:.75}
 .theme.rnd:hover:not(:disabled){background:#fff}
+
+/* votes */
+.cd .tags{position:absolute;top:3px;left:3px;right:3px;display:flex;flex-wrap:wrap;gap:2px;pointer-events:none}
+.cd .tags span{background:var(--v);color:#fff;font:600 11px/1.4 Inter,sans-serif;letter-spacing:0;text-transform:none;padding:0 5px;border-radius:4px;max-width:100%;overflow:hidden;white-space:nowrap}
+.cd.voted{box-shadow:inset 0 0 0 3px var(--v),0 3px 0 #00000059}
+.cd.mine{box-shadow:inset 0 0 0 5px var(--v),0 3px 0 #00000059}
+.cd.voted .wd{margin-top:12px}
+@media(max-width:600px){.board{grid-template-columns:repeat(var(--mcols),minmax(0,1fr))}.cd .tags span{font-size:10px;padding:0 3px}}
+.cd .wd{max-width:100%}
+.cd.long .wd{font-size:.8em}
+.cd.xlong .wd{font-size:.66em}
+.cd .tags b{font-weight:600}
+.cd .tags i{display:none;font-style:normal}
+@media(max-width:600px){.cd .tags{gap:1px;top:2px;left:2px}.cd .tags b{display:none}.cd .tags i{display:inline}.cd .tags span{min-width:16px;text-align:center;font-size:11px;padding:0 3px}.cd.voted .wd{margin-top:10px}}

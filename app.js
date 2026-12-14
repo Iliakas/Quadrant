@@ -1,9 +1,15 @@
 import { firebaseConfig } from './firebase-config.js';
-import { THEMES, themeById } from './themes.js';
+import { THEMES, themeById, GENERAL } from './themes.js';
 
 /* ---------- constants ---------- */
 const TEAMS = [['Red', 'var(--t0)'], ['Blue', 'var(--t1)'], ['Green', 'var(--t2)'], ['Purple', 'var(--t3)']];
-const SIZE = { 2: [25, 5, 8], 3: [30, 6, 6], 4: [36, 6, 6] }; // [cards, columns, words per team (first team +1)]
+// Board sizes by team count: [cards, columns, words per team (first team gets +1)]. The rest are bystanders + 1 trap.
+const SIZES = {
+  normal: { 2: [25, 5, 8], 3: [30, 6, 6], 4: [36, 6, 6] },
+  large: { 2: [35, 7, 11], 3: [40, 8, 8], 4: [48, 8, 8] },
+};
+const MIXES = [[1, 'All'], [0.75, 'Most'], [0.5, 'Half']]; // share of theme words on the board, the rest general words
+const lc = w => w.toLowerCase();
 
 
 const $ = id => document.getElementById(id);
@@ -117,7 +123,7 @@ function startRoom() {
     if (!v) return;
     try { G = JSON.parse(v); } catch { return; }
     ui.n = G.n;
-    if (ui.pend >= 0 && G.cards?.[ui.pend]?.r) ui.pend = -1;
+    ui.pend = -1; // any update from the host answers the vote or guess we were waiting on
     if (isHost && !started) { started = true; hostBoot(); }
     render();
   }));
@@ -150,8 +156,13 @@ const log = (t, m) => { G.log = [{ t, m }, ...(G.log || [])].slice(0, 60); };
 const whoName = uid => uid === me ? 'The host' : (roster[uid]?.name || 'Someone');
 const isDone = t => K && K.filter(o => o === t).length === found(t);
 
+// Board settings of the current room (older rooms have none: use the defaults).
+const dims = () => SIZES[G.size || 'large'][G.n];
+const mixOf = () => (G.theme === 'general' ? 1 : G.mix ?? 0.5);
+const themeNeed = () => Math.round(dims()[0] * mixOf());
+
 function nextTurn() {
-  G.clue = null; G.left = 0;
+  G.clue = null; G.left = 0; G.votes = {};
   let t = G.turn;
   do { t = (t + 1) % G.n; } while (G.out.includes(t) && t !== G.turn);
   G.turn = t;
@@ -193,7 +204,7 @@ async function act(a, host) {
       if (!c || c.r || !K) return;
       snap();
       const o = K[i], t = G.turn, nm = tname(t), by = whoName(a.uid);
-      c.r = 1; c.o = o;
+      c.r = 1; c.o = o; G.votes = {};
       if (o === t) {
         log(t, `${by} found ${c.w}.`);
         if (isDone(t)) win(t, 'They found all their words.');
@@ -207,6 +218,15 @@ async function act(a, host) {
         log(t, `${by} picked ${c.w}: a ${tname(o)} word.`);
         if (isDone(o) && !G.out.includes(o)) win(o, `${nm} revealed their last word.`); else nextTurn();
       }
+      return saveG();
+    }
+    case 'vote': { // an operative marks the word they think is right; tapping it again removes the mark
+      if (G.phase !== 'play' || !G.clue) return;
+      if (!(p && p.role === 'op' && p.team === G.turn)) return;
+      const i = +a.i;
+      if (!G.cards[i] || G.cards[i].r) return;
+      G.votes = G.votes || {};
+      if (G.votes[a.uid] === i) delete G.votes[a.uid]; else G.votes[a.uid] = i;
       return saveG();
     }
     case 'end': {
@@ -226,15 +246,15 @@ async function createRoom(theme) {
   const id = newRoomId();
   R = null;
   await B.set(`rooms/${id}/meta`, { host: me, created: Date.now() });
-  const g = { phase: 'lobby', n: 4, names: TEAMS.map(t => t[0]), theme: themeById(theme).id, log: [] };
+  const g = { phase: 'lobby', n: 4, names: TEAMS.map(t => t[0]), theme: themeById(theme).id, size: 'large', mix: 0.5, log: [] };
   await B.set(`rooms/${id}/game`, JSON.stringify(g));
   location.hash = id;
 }
 
 async function startGame() {
   const list = parseWords($('words')?.value ?? wordsFor(G.theme));
-  const n = G.n, [N, cols, base] = SIZE[n];
-  if (list.length < N) { $('serr').textContent = `The word list needs at least ${N} words. It has ${list.length}.`; return; }
+  const n = G.n, [N, cols, base] = dims(), nT = themeNeed();
+  if (list.length < nT) { $('serr').textContent = `The word list needs at least ${nT} words. It has ${list.length}.`; return; }
   const start = rand(n), o = [];
   for (let t = 0; t < n; t++) for (let k = 0; k < base + (t === start ? 1 : 0); k++) o.push(t);
   o.push('x'); while (o.length < N) o.push('n');
@@ -242,15 +262,22 @@ async function startGame() {
   K = o;
   // Prefer words not used in earlier rounds on this computer; start over once too few are left.
   let used = new Set(); try { used = new Set(JSON.parse(store.get('quad.used') || '[]')); } catch { }
-  let pool = list.filter(w => !used.has(w.toLowerCase()));
-  if (pool.length < N) { used = new Set(); pool = list.slice(); }
-  const words = shuffle(pool).slice(0, N);
-  words.forEach(w => used.add(w.toLowerCase()));
+  // Theme words first, then general words to fill the board. No word twice on one board.
+  const taken = new Set();
+  const take = (src, k) => {
+    let pool = src.filter(w => !taken.has(lc(w)) && !used.has(lc(w)));
+    if (pool.length < k) pool = src.filter(w => !taken.has(lc(w))); // list used up: allow repeats from it
+    const out = shuffle(pool.slice()).slice(0, k);
+    out.forEach(w => taken.add(lc(w)));
+    return out;
+  };
+  const words = shuffle([...take(list, nT), ...take(GENERAL, N - nT)]);
+  words.forEach(w => used.add(lc(w)));
   store.set('quad.used', JSON.stringify([...used]));
   G = {
     ...G, phase: 'play', cols, start, turn: start, cards: words.map(w => ({ w, r: 0 })),
     totals: [...Array(n).keys()].map(t => o.filter(x => x === t).length),
-    clue: null, left: 0, out: [], win: null, key: null, round: (G.round || 0) + 1, log: [],
+    clue: null, left: 0, out: [], win: null, key: null, votes: {}, round: (G.round || 0) + 1, log: [],
   };
   log(start, `Round ${G.round} started. ${tname(start)} go first with ${base + 1} words.`);
   hist = []; ui.showKey = false; ui.tap = false;
@@ -259,7 +286,7 @@ async function startGame() {
 }
 
 async function backToLobby() {
-  G = { phase: 'lobby', n: G.n, names: G.names, theme: G.theme, round: G.round || 0, log: [] };
+  G = { phase: 'lobby', n: G.n, names: G.names, theme: G.theme, size: G.size, mix: G.mix, round: G.round || 0, log: [] };
   K = null; hist = [];
   await B.remove(P('key'));
   await saveG();
@@ -335,7 +362,7 @@ function homeView() {
 function themesView() {
   const card = t => {
     const ex = shuffle(t.words.slice()).slice(0, 4).join(' · ');
-    return `<button class="theme" data-theme="${t.id}"><span class="tname">${esc(t.name)}</span><span class="tex">${esc(ex)}</span><span class="tcount">${t.words.length} words · about ${Math.floor(t.words.length / 36)} game${t.words.length >= 72 ? 's' : ''} without repeats</span></button>`;
+    return `<button class="theme" data-theme="${t.id}"><span class="tname">${esc(t.name)}</span><span class="tex">${esc(ex)}</span><span class="tcount">${t.words.length} words · about ${Math.floor(t.words.length / (t.id === 'general' ? 48 : 24))} games without repeats</span></button>`;
   };
   return `<section class="wrap themes-page">
     <h2>Choose a theme</h2>
@@ -385,17 +412,21 @@ function wordInfo(list, need) {
   let used = new Set(); try { used = new Set(JSON.parse(store.get('quad.used') || '[]')); } catch { }
   const fresh = list.filter(w => !used.has(w.toLowerCase())).length, games = Math.floor(fresh / need);
   if (list.length < need) return `${list.length} words · needs at least ${need}`;
-  return `${list.length} words · ${fresh} not used yet · enough for ${games} more game${games === 1 ? '' : 's'} without repeats`;
+  return `${list.length} words · ${fresh} not used yet · ${need} per game · enough for ${games} more game${games === 1 ? '' : 's'} without repeats`;
 }
 
 function hostSettings() {
   const words = wordsFor(G.theme), edited = store.get('quad.words.' + G.theme) != null;
-  const list = parseWords(words), count = list.length, need = SIZE[G.n][0];
-  const nPlayers = players().length;
+  const list = parseWords(words), need = themeNeed(), [N, , base] = dims();
+  const nPlayers = players().length, size = G.size || 'large', mix = mixOf();
   return `<div class="settings">
     <h3>Game settings</h3>
     <div class="row"><span class="lab">Teams</span><div class="seg">${[2, 3, 4].map(n => `<button data-n="${n}" aria-pressed="${G.n === n}">${n}</button>`).join('')}</div>
-      <span class="muted">${need} words on the board · ${nPlayers} player${nPlayers === 1 ? '' : 's'} joined</span></div>
+      <span class="muted">${nPlayers} player${nPlayers === 1 ? '' : 's'} joined</span></div>
+    <div class="row"><span class="lab">Board size</span><div class="seg">${['normal', 'large'].map(s => `<button data-size="${s}" aria-pressed="${size === s}">${s === 'normal' ? 'Normal' : 'Large'} · ${SIZES[s][G.n][0]}</button>`).join('')}</div>
+      <span class="muted">${N} words: ${base + 1} for the first team, ${base} for the others, ${N - (base * G.n + 1) - 1} bystanders, 1 trap</span></div>
+    <div class="row"><span class="lab">Theme words</span><div class="seg">${MIXES.map(([v, l]) => `<button data-mix="${v}" aria-pressed="${mix === v}" ${G.theme === 'general' ? 'disabled' : ''}>${l}</button>`).join('')}</div>
+      <span class="muted">${G.theme === 'general' ? 'All general words' : mix === 1 ? `Only theme words: closer together, harder to clue` : `${need} theme words + ${N - need} general words, so one clue doesn't fit every card`}</span></div>
     <div><span class="lab">Team names</span><div class="tnames">${[...Array(G.n).keys()].map(t => `<input id="tn${t}" style="--k:${TC(t)}" maxlength="16" value="${esc(tname(t))}" aria-label="Team ${t + 1} name">`).join('')}</div></div>
     <div class="row"><label for="theme">Theme</label><select id="theme">${THEMES.map(t => `<option value="${t.id}" ${t.id === themeById(G.theme).id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
       <button data-a="rndtheme" class="ghost">Random theme</button></div>
@@ -407,11 +438,20 @@ function hostSettings() {
   </div>`;
 }
 
+// Phones get at most 6 columns (more rows instead); each player's own screen, so positions needn't match the projector.
+// Shrink long words so they fit on one line instead of breaking mid-word (longest word of a phrase counts).
+const longClass = w => { const m = Math.max(...w.split(/[\s-]+/).map(x => x.length)); return m >= 12 ? 'xlong' : m >= 9 ? 'long' : ''; };
+const mcols = (N, cols) => (cols <= 6 ? cols : N % 6 === 0 ? 6 : 5);
+
 function gameView() {
   const p = mine(), over = G.phase === 'over';
   const seeKey = G.key ? G.key : ((isHost && ui.showKey) || p?.role === 'spy') ? K : null;
   const myOp = p && p.role === 'op' && p.team === G.turn;
   const canTap = !over && G.clue && (myOp || (isHost && ui.tap));
+  // Votes of the team playing now: card index -> names. Shown to everyone so the class can follow the discussion.
+  const votes = {}, myVote = G.votes?.[me];
+  for (const [u, i] of Object.entries(G.votes || {})) { const x = roster[u]; if (x && x.team === G.turn) (votes[i] = votes[i] || []).push(x.name); }
+  const teamOps = players().filter(([, x]) => x.team === G.turn && x.role === 'op').length;
 
   const chips = [...Array(G.n).keys()].map(t => {
     const left = totalOf(t) - found(t), out = G.out.includes(t);
@@ -423,15 +463,19 @@ function gameView() {
   let clue;
   const k = over ? TC(G.win) : TC(G.turn);
   if (over) clue = `<span class="w" style="color:var(--k)">${esc(tname(G.win))} win</span><span class="sp"></span>${isHost ? '<button class="pri" data-a="lobby">Next round</button>' : '<span class="muted">Waiting for the host to start the next round</span>'}`;
-  else if (G.clue) clue = `<span class="t">${esc(tname(G.turn))}</span><span class="w">${esc(G.clue.w)} · ${esc(G.clue.n)}</span><span class="muted">${G.left > 50 ? 'Unlimited guesses' : `${G.left} guess${G.left === 1 ? '' : 'es'} left`}</span><span class="sp"></span>${myOp ? '<span class="muted">Tap a word</span>' : ''}${myOp || isHost ? '<button data-a="end">End turn</button>' : ''}`;
+  else if (G.clue) clue = `<span class="t">${esc(tname(G.turn))}</span><span class="w">${esc(G.clue.w)} · ${esc(G.clue.n)}</span><span class="muted">${G.left > 50 ? 'Unlimited guesses' : `${G.left} guess${G.left === 1 ? '' : 'es'} left`}</span><span class="sp"></span>${myOp ? (myVote != null && G.cards[myVote] && !G.cards[myVote].r
+      ? `<span class="muted">${votes[myVote]?.length || 1} of ${teamOps} agree</span><button class="pri" data-a="confirm">Confirm ${esc(G.cards[myVote].w.toUpperCase())}</button>`
+      : '<span class="muted">Tap a word to vote</span>') : ''}${myOp || isHost ? '<button data-a="end">End turn</button>' : ''}`;
   else if ((p?.role === 'spy' && p.team === G.turn) || isHost) clue = `<span class="t">${isHost && !(p?.role === 'spy') ? esc(tname(G.turn)) + ' clue' : 'Your clue'}</span><input id="cw" maxlength="24" placeholder="One word" aria-label="Clue word" autocomplete="off" autocapitalize="characters"><select id="cn" aria-label="Number of words">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '∞'].map(x => `<option>${x}</option>`).join('')}</select><button class="pri" data-a="clue">Give clue</button>`;
   else clue = `<span class="t">${esc(tname(G.turn))}</span><span class="muted">Waiting for the spymaster to give a clue…</span>`;
 
   const cards = G.cards.map((c, i) => {
     const o = c.r ? c.o : seeKey ? seeKey[i] : undefined;
-    const cls = ['cd', c.r ? 'rev' : o !== undefined ? 'hint' : '', o === 'n' ? 'n' : o === 'x' ? 'x' : '', canTap && !c.r ? 'can' : '', ui.pend === i ? 'pend' : ''].join(' ');
+    const v = !c.r && !over ? votes[i] : null;
+    const cls = ['cd', c.r ? 'rev' : o !== undefined ? 'hint' : '', o === 'n' ? 'n' : o === 'x' ? 'x' : '', canTap && !c.r ? 'can' : '', ui.pend === i ? 'pend' : '', v ? 'voted' : '', myVote === i && !c.r ? 'mine' : '', longClass(c.w)].join(' ');
     const label = o === 'n' ? 'Bystander' : o === 'x' ? 'Trap' : o !== undefined ? tname(o) : '';
-    return `<button class="${cls}" data-i="${i}" ${o !== undefined ? `style="--k:${colOf(o)}"` : ''} ${canTap && !c.r ? '' : 'tabindex="-1"'} aria-label="${esc(c.w)}${label ? ', ' + esc(label) : ''}"><span class="wd">${esc(c.w)}</span>${c.r ? `<small>${esc(label)}</small>` : ''}</button>`;
+    const tags = v ? `<span class="tags">${v.map(nm => `<span><b>${esc(nm.length > 9 ? nm.slice(0, 8) + '…' : nm)}</b><i>${esc(nm.slice(0, 1).toUpperCase())}</i></span>`).join('')}</span>` : '';
+    return `<button class="${cls}" data-i="${i}" style="--v:${TC(G.turn)}${o !== undefined ? `;--k:${colOf(o)}` : ''}" ${canTap && !c.r ? '' : 'tabindex="-1"'} aria-label="${esc(c.w)}${label ? ', ' + esc(label) : ''}${v ? ', votes: ' + esc(v.join(', ')) : ''}">${tags}<span class="wd">${esc(c.w)}</span>${c.r ? `<small>${esc(label)}</small>` : ''}</button>`;
   }).join('');
 
   const rost = [...Array(G.n).keys()].map(t => {
@@ -450,7 +494,7 @@ function gameView() {
     <div>
       <div class="score">${chips}</div>
       <div class="clue" style="--k:${k}">${clue}</div>
-      <div class="board" style="--cols:${G.cols};--rows:${G.cards.length / G.cols}">${cards}</div>
+      <div class="board" style="--cols:${G.cols};--rows:${G.cards.length / G.cols};--mcols:${mcols(G.cards.length, G.cols)}">${cards}</div>
     </div>
     <aside class="side">${host}
       <div class="box"><h3>Teams</h3><div class="rost">${rost}</div></div>
@@ -474,10 +518,14 @@ document.addEventListener('click', async e => {
   }
   if (b.dataset.kick) return B.remove(P('roster/' + b.dataset.kick));
   if (b.dataset.n) return setTeamCount(+b.dataset.n);
+  if (isHost && G?.phase === 'lobby' && b.dataset.size) { G.size = b.dataset.size; return saveG(); }
+  if (isHost && G?.phase === 'lobby' && b.dataset.mix) { G.mix = +b.dataset.mix; return saveG(); }
   if (b.dataset.i !== undefined && b.classList.contains('can')) {
     const i = +b.dataset.i; ui.pend = i; render();
-    return send({ t: 'guess', i });
+    // Host with tapping on reveals directly; operatives vote, then confirm from the clue bar.
+    return send({ t: isHost && ui.tap ? 'guess' : 'vote', i });
   }
+  if (a === 'confirm') { const i = G.votes?.[me]; if (i == null) return; ui.pend = i; render(); return send({ t: 'guess', i }); }
   if (a === 'clue') { const w = $('cw').value.trim(); if (!w) { $('cw').focus(); return; } return send({ t: 'clue', w, n: $('cn').value }); }
   if (a === 'end') return send({ t: 'end' });
   if (!isHost) return;
@@ -493,7 +541,7 @@ document.addEventListener('click', async e => {
 });
 
 document.addEventListener('input', e => {
-  if (e.target.id === 'words') { store.set('quad.words.' + G.theme, e.target.value); const w = $('wcount'); if (w) w.textContent = wordInfo(parseWords(e.target.value), SIZE[G.n][0]); }
+  if (e.target.id === 'words') { store.set('quad.words.' + G.theme, e.target.value); const w = $('wcount'); if (w) w.textContent = wordInfo(parseWords(e.target.value), themeNeed()); }
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'theme' && isHost && G.phase === 'lobby') { G.theme = themeById(e.target.value).id; saveG(); return; }
@@ -509,7 +557,8 @@ document.addEventListener('submit', e => {
 
 /* ---------- boot ---------- */
 (async () => {
-  const live = firebaseConfig && firebaseConfig.apiKey && !/PASTE/i.test(firebaseConfig.apiKey);
+  // ?demo in the address forces demo mode (handy for trying things out with several tabs).
+  const live = firebaseConfig && firebaseConfig.apiKey && !/PASTE/i.test(firebaseConfig.apiKey) && !/[?&]demo\b/.test(location.search);
   try {
     B = live ? await firebaseBackend(firebaseConfig) : localBackend();
   } catch (x) {
