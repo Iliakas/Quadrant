@@ -146,3 +146,4 @@ label,.lab{font-size:13px;font-weight:600;color:var(--muted);text-transform:none
 .cd .tags b{font-weight:600}
 .cd .tags i{display:none;font-style:normal}
 @media(max-width:600px){.cd .tags{gap:1px;top:2px;left:2px}.cd .tags b{display:none}.cd .tags i{display:inline}.cd .tags span{min-width:16px;text-align:center;font-size:11px;padding:0 3px}.cd.voted .wd{margin-top:10px}}
+.cd.can{touch-action:manipulation;-webkit-touch-callout:none;user-select:none}

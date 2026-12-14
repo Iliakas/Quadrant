@@ -90,7 +90,7 @@ const players = () => Object.entries(roster || {});
 const mine = () => roster?.[me] || null;
 const found = t => G.cards.filter(c => c.r && c.o === t).length;
 const totalOf = t => G.totals?.[t] ?? 0;
-const tname = t => G.names?.[t] ?? TEAMS[t]?.[0] ?? '';
+const tname = t => G?.names?.[t] ?? TEAMS[t]?.[0] ?? '';
 
 /* ---------- routing ---------- */
 function route() {
@@ -204,7 +204,8 @@ async function act(a, host) {
       if (!c || c.r || !K) return;
       snap();
       const o = K[i], t = G.turn, nm = tname(t), by = whoName(a.uid);
-      c.r = 1; c.o = o; G.votes = {};
+      c.r = 1; c.o = o;
+      for (const u in G.votes || {}) G.votes[u] = [].concat(G.votes[u]).filter(x => x !== i); // other marks stay
       if (o === t) {
         log(t, `${by} found ${c.w}.`);
         if (isDone(t)) win(t, 'They found all their words.');
@@ -220,13 +221,14 @@ async function act(a, host) {
       }
       return saveG();
     }
-    case 'vote': { // an operative marks the word they think is right; tapping it again removes the mark
+    case 'vote': { // an operative marks or unmarks a card (any number of cards) to show teammates what they think
       if (G.phase !== 'play' || !G.clue) return;
       if (!(p && p.role === 'op' && p.team === G.turn)) return;
       const i = +a.i;
       if (!G.cards[i] || G.cards[i].r) return;
       G.votes = G.votes || {};
-      if (G.votes[a.uid] === i) delete G.votes[a.uid]; else G.votes[a.uid] = i;
+      const mine = [].concat(G.votes[a.uid] ?? []);
+      G.votes[a.uid] = mine.includes(i) ? mine.filter(x => x !== i) : [...mine, i];
       return saveG();
     }
     case 'end': {
@@ -449,9 +451,9 @@ function gameView() {
   const myOp = p && p.role === 'op' && p.team === G.turn;
   const canTap = !over && G.clue && (myOp || (isHost && ui.tap));
   // Votes of the team playing now: card index -> names. Shown to everyone so the class can follow the discussion.
-  const votes = {}, myVote = G.votes?.[me];
-  for (const [u, i] of Object.entries(G.votes || {})) { const x = roster[u]; if (x && x.team === G.turn) (votes[i] = votes[i] || []).push(x.name); }
-  const teamOps = players().filter(([, x]) => x.team === G.turn && x.role === 'op').length;
+  // Marks of the team playing now: card index -> names. Only for talking it over; they don't reveal anything.
+  const votes = {}, myMarks = [].concat(G.votes?.[me] ?? []);
+  for (const [u, is] of Object.entries(G.votes || {})) { const x = roster[u]; if (x && x.team === G.turn) for (const i of [].concat(is)) (votes[i] = votes[i] || []).push(x.name); }
 
   const chips = [...Array(G.n).keys()].map(t => {
     const left = totalOf(t) - found(t), out = G.out.includes(t);
@@ -463,16 +465,14 @@ function gameView() {
   let clue;
   const k = over ? TC(G.win) : TC(G.turn);
   if (over) clue = `<span class="w" style="color:var(--k)">${esc(tname(G.win))} win</span><span class="sp"></span>${isHost ? '<button class="pri" data-a="lobby">Next round</button>' : '<span class="muted">Waiting for the host to start the next round</span>'}`;
-  else if (G.clue) clue = `<span class="t">${esc(tname(G.turn))}</span><span class="w">${esc(G.clue.w)} · ${esc(G.clue.n)}</span><span class="muted">${G.left > 50 ? 'Unlimited guesses' : `${G.left} guess${G.left === 1 ? '' : 'es'} left`}</span><span class="sp"></span>${myOp ? (myVote != null && G.cards[myVote] && !G.cards[myVote].r
-      ? `<span class="muted">${votes[myVote]?.length || 1} of ${teamOps} agree</span><button class="pri" data-a="confirm">Confirm ${esc(G.cards[myVote].w.toUpperCase())}</button>`
-      : '<span class="muted">Tap a word to vote</span>') : ''}${myOp || isHost ? '<button data-a="end">End turn</button>' : ''}`;
+  else if (G.clue) clue = `<span class="t">${esc(tname(G.turn))}</span><span class="w">${esc(G.clue.w)} · ${esc(G.clue.n)}</span><span class="muted">${G.left > 50 ? 'Unlimited guesses' : `${G.left} guess${G.left === 1 ? '' : 'es'} left`}</span><span class="sp"></span>${myOp ? '<span class="muted">Tap to mark · double-tap or hold to pick</span>' : ''}${myOp || isHost ? '<button data-a="end">End turn</button>' : ''}`;
   else if ((p?.role === 'spy' && p.team === G.turn) || isHost) clue = `<span class="t">${isHost && !(p?.role === 'spy') ? esc(tname(G.turn)) + ' clue' : 'Your clue'}</span><input id="cw" maxlength="24" placeholder="One word" aria-label="Clue word" autocomplete="off" autocapitalize="characters"><select id="cn" aria-label="Number of words">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '∞'].map(x => `<option>${x}</option>`).join('')}</select><button class="pri" data-a="clue">Give clue</button>`;
   else clue = `<span class="t">${esc(tname(G.turn))}</span><span class="muted">Waiting for the spymaster to give a clue…</span>`;
 
   const cards = G.cards.map((c, i) => {
     const o = c.r ? c.o : seeKey ? seeKey[i] : undefined;
     const v = !c.r && !over ? votes[i] : null;
-    const cls = ['cd', c.r ? 'rev' : o !== undefined ? 'hint' : '', o === 'n' ? 'n' : o === 'x' ? 'x' : '', canTap && !c.r ? 'can' : '', ui.pend === i ? 'pend' : '', v ? 'voted' : '', myVote === i && !c.r ? 'mine' : '', longClass(c.w)].join(' ');
+    const cls = ['cd', c.r ? 'rev' : o !== undefined ? 'hint' : '', o === 'n' ? 'n' : o === 'x' ? 'x' : '', canTap && !c.r ? 'can' : '', ui.pend === i ? 'pend' : '', v ? 'voted' : '', myMarks.includes(i) && !c.r ? 'mine' : '', longClass(c.w)].join(' ');
     const label = o === 'n' ? 'Bystander' : o === 'x' ? 'Trap' : o !== undefined ? tname(o) : '';
     const tags = v ? `<span class="tags">${v.map(nm => `<span><b>${esc(nm.length > 9 ? nm.slice(0, 8) + '…' : nm)}</b><i>${esc(nm.slice(0, 1).toUpperCase())}</i></span>`).join('')}</span>` : '';
     return `<button class="${cls}" data-i="${i}" style="--v:${TC(G.turn)}${o !== undefined ? `;--k:${colOf(o)}` : ''}" ${canTap && !c.r ? '' : 'tabindex="-1"'} aria-label="${esc(c.w)}${label ? ', ' + esc(label) : ''}${v ? ', votes: ' + esc(v.join(', ')) : ''}">${tags}<span class="wd">${esc(c.w)}</span>${c.r ? `<small>${esc(label)}</small>` : ''}</button>`;
@@ -522,10 +522,13 @@ document.addEventListener('click', async e => {
   if (isHost && G?.phase === 'lobby' && b.dataset.mix) { G.mix = +b.dataset.mix; return saveG(); }
   if (b.dataset.i !== undefined && b.classList.contains('can')) {
     const i = +b.dataset.i; ui.pend = i; render();
-    // Host with tapping on reveals directly; operatives vote, then confirm from the clue bar.
+    // Host with tapping on reveals directly; operatives' single tap marks (double-tap / hold picks, see below).
+    if (pressFired) { pressFired = false; return; }
+    const now = Date.now(), dbl = lastTap.i === i && now - lastTap.t < 400;
+    lastTap = { i, t: dbl ? 0 : now };
+    if (dbl) return send({ t: 'guess', i }); // the first tap's mark goes away when the card is revealed
     return send({ t: isHost && ui.tap ? 'guess' : 'vote', i });
   }
-  if (a === 'confirm') { const i = G.votes?.[me]; if (i == null) return; ui.pend = i; render(); return send({ t: 'guess', i }); }
   if (a === 'clue') { const w = $('cw').value.trim(); if (!w) { $('cw').focus(); return; } return send({ t: 'clue', w, n: $('cn').value }); }
   if (a === 'end') return send({ t: 'end' });
   if (!isHost) return;
@@ -539,6 +542,16 @@ document.addEventListener('click', async e => {
   if (a === 'showkey') { ui.showKey = !ui.showKey; return render(); }
   if (a === 'tap') { ui.tap = !ui.tap; return render(); }
 });
+
+// Picking a card: double-tap (above) or press and hold for half a second.
+let lastTap = { i: -1, t: 0 }, pressFired = false, pressTimer = null;
+document.addEventListener('pointerdown', e => {
+  const b = e.target.closest('.cd.can'); if (!b) return;
+  const i = +b.dataset.i;
+  pressTimer = setTimeout(() => { pressFired = true; ui.pend = i; render(); send({ t: 'guess', i }); }, 550);
+});
+for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) document.addEventListener(ev, () => clearTimeout(pressTimer), true);
+document.addEventListener('contextmenu', e => { if (e.target.closest('.cd.can')) e.preventDefault(); });
 
 document.addEventListener('input', e => {
   if (e.target.id === 'words') { store.set('quad.words.' + G.theme, e.target.value); const w = $('wcount'); if (w) w.textContent = wordInfo(parseWords(e.target.value), themeNeed()); }
